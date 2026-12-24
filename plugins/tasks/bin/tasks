@@ -118,6 +118,9 @@ class TasksClient {
   changeColour(change) {
     return this.req("PATCH", "/config/colours", { body: change });
   }
+  flow(days = 30) {
+    return this.req("GET", `/stats/flow?days=${days}`);
+  }
   saveView(id, view) {
     return this.req("PUT", `/config/views/${encodeURIComponent(id)}`, { body: view });
   }
@@ -641,6 +644,7 @@ Usage: tasks <command> [options]
   link <n> blocks|blocked-by|duplicates|after|before|relates <m>   Relate two tasks; unlink <n> <m>
   link <n> <url> [title]                              Attach a web link, like a pull request
   branch <n>                                          Print a branch name, like 42-fix-login
+  stats [days]                                        Tasks per status per day, and how long finished work took
   skills install codex|antigravity                    Add the tasks skill to Codex or Antigravity
   settings [auto-archive <days|off> | time-zone <tz>]  Show or change account settings
   colour <tag|column|type|field> <name> <colour>      Colour a tag, column, type or choice
@@ -1024,6 +1028,25 @@ async function main(argv) {
       rmSync(target, { recursive: true, force: true });
       symlinkSync(source, target, "dir");
       console.log(`${green("Linked")} ${target}; it updates with tasks. Restart ${tool} to load it.`);
+      return;
+    }
+    case "stats": {
+      const span = (d) => {
+        const h = Math.max(1, Math.round(d * 24));
+        return d < 1 ? `${h} hour${h === 1 ? "" : "s"}` : `${Math.round(d * 10) / 10} days`;
+      };
+      const days = Number(rest[0] ?? 14);
+      if (!Number.isInteger(days) || days < 1)
+        throw new Fail("Like: tasks stats 30");
+      const f = await (await client()).flow(days);
+      const cols = ["needs-action", "in-process", "completed", "cancelled"];
+      console.log(dim(`${"date".padEnd(11)}${["todo", "doing", "done", "cancelled"].map((c) => c.padStart(10)).join("")}`));
+      for (const d of f.days)
+        console.log(`${d.date} ${cols.map((c) => String(d.counts[c] ?? 0).padStart(10)).join("")}`);
+      const c = f.cycle;
+      console.log(c.count ? `
+${c.count} finished in ${days} days; half took ${span(c.medianDays)} or less, most (85%) ${span(c.p85Days)} or less.` : `
+Nothing finished in the last ${days} days.`);
       return;
     }
     case "views": {

@@ -32,7 +32,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 | People | `tasks edit 42 --assignee Ann`; `tasks people`, `tasks people add Ann`, `tasks people rename Ann Anna` |
 | Fields | `tasks edit 42 -F name=value`; `tasks tags` lists tags |
 | Long description | `tasks edit 42 -d @notes.md` or `-d -` from stdin |
-| History | `tasks history 42` |
+| History | `tasks history 42`; `tasks stats 30` for flow and cycle time |
 | Attach files | `tasks attach 42 screenshot.png log.txt` |
 | Delete | `tasks rm 42 --yes` |
 | Follow changes live | `tasks watch` (a query limits tasks, `-f status` limits fields, `--json` gives one line per change) |
