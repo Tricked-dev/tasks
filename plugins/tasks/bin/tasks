@@ -121,6 +121,18 @@ class TasksClient {
   flow(days = 30) {
     return this.req("GET", `/stats/flow?days=${days}`);
   }
+  addColumn(board, column) {
+    return this.req("POST", `/config/boards/${encodeURIComponent(board)}/columns`, { body: column });
+  }
+  renameColumn(board, column, name) {
+    return this.req("PATCH", `/config/boards/${encodeURIComponent(board)}/columns/${encodeURIComponent(column)}`, {
+      body: { name }
+    });
+  }
+  removeColumn(board, column, moveTo) {
+    const q = moveTo ? `?moveTo=${encodeURIComponent(moveTo)}` : "";
+    return this.req("DELETE", `/config/boards/${encodeURIComponent(board)}/columns/${encodeURIComponent(column)}${q}`);
+  }
   saveView(id, view) {
     return this.req("PUT", `/config/views/${encodeURIComponent(id)}`, { body: view });
   }
@@ -128,7 +140,9 @@ class TasksClient {
     return this.req("DELETE", `/config/views/${encodeURIComponent(id)}`);
   }
   changeSettings(change) {
-    return this.req("PATCH", "/config/settings", { body: change });
+    return this.req("PATCH", "/config/settings", {
+      body: change
+    });
   }
   addPerson(name) {
     return this.req("POST", "/config/people", { body: { name } });
@@ -245,6 +259,19 @@ function timeAt(w) {
   if (t[3]?.toLowerCase() === "am" && h === 12)
     h = 0;
   return h < 24 && m < 60 ? { h, m } : null;
+}
+function parseDateWords(text, now = new Date) {
+  const v = text.trim();
+  if (/^\d{4}-\d{2}-\d{2}(T.*)?$/.test(v))
+    return v;
+  const words = v.split(/\s+/);
+  const d = dateAt(words, 0, now);
+  if (!d)
+    return null;
+  const t = timeAt(words[d.used]);
+  if (words.length > d.used + (t ? 1 : 0))
+    return null;
+  return t ? withTime(d.day, t.h, t.m) : ymd(d.day);
 }
 function parseQuickAdd(line, opts = {}) {
   const now = opts.now ?? new Date;
@@ -404,7 +431,7 @@ function line(t) {
     parts.push(dim(` due ${t.due}`));
   return parts.join(" ");
 }
-function show(t, all, people = []) {
+function show(t, all, people = [], fields = []) {
   const byUid = new Map(all.map((x) => [x.uid, x]));
   console.log(`${bold(`#${t.number} ${t.title}`)}`);
   const meta = [
@@ -424,11 +451,26 @@ function show(t, all, people = []) {
       t.parent ? `#${byUid.get(t.parent)?.number ?? t.parent} ${byUid.get(t.parent)?.title ?? ""}` : undefined
     ],
     ["progress", t.progress !== null ? `${t.progress}%` : undefined],
+    ...fields.filter((f) => t.fields[f.id] !== undefined && t.fields[f.id] !== null && t.fields[f.id] !== "").map((f) => {
+      const v = t.fields[f.id];
+      const label = (x) => f.options.find((o) => o.id === x)?.name ?? String(x);
+      return [f.name.toLowerCase(), Array.isArray(v) ? v.map(label).join(", ") : label(v)];
+    }),
+    [
+      "reminders",
+      t.reminders.length ? t.reminders.map((r) => r.at ? new Date(r.at).toLocaleString("sv-SE").slice(0, 16) : `${r.offset?.replace(/^-P(T?)/, "").toLowerCase()} before`).join(", ") : undefined
+    ],
+    ["repeats", t.recurrence ? repeatText(t.recurrence) : undefined],
     ["rev", String(t.rev)]
   ];
   for (const [k, v] of meta)
     if (v)
       console.log(`${dim(k.padEnd(10))}${v}`);
+  if (t.checklist.length) {
+    console.log(`
+${bold("Checklist")}`);
+    t.checklist.forEach((c, i) => console.log(`${String(i + 1).padStart(2)} ${c.done ? green("[x]") : "[ ]"} ${c.text}`));
+  }
   const children = all.filter((x) => x.parent === t.uid);
   if (children.length) {
     console.log(`
@@ -462,12 +504,6 @@ ${bold("Relations")}`);
     for (const [label, o] of rel)
       console.log(`${dim(label.padEnd(14))}${line(o)}`);
   }
-  if (t.checklist.length) {
-    console.log(`
-${bold("Checklist")}`);
-    for (const c of t.checklist)
-      console.log(`${c.done ? green("[x]") : "[ ]"} ${c.text}`);
-  }
   if (t.description.trim())
     console.log(`
 ${t.description.trim()}`);
@@ -489,8 +525,49 @@ var TASK_OPTIONS = {
   estimate: { type: "string" },
   customer: { type: "string" },
   field: { type: "string", short: "F", multiple: true },
+  remind: { type: "string", multiple: true },
+  repeat: { type: "string" },
+  check: { type: "string", multiple: true },
+  tick: { type: "string", multiple: true },
   json: { type: "boolean" }
 };
+var REPEATS = {
+  none: null,
+  daily: "FREQ=DAILY",
+  weekdays: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+  weekly: "FREQ=WEEKLY",
+  biweekly: "FREQ=WEEKLY;INTERVAL=2",
+  monthly: "FREQ=MONTHLY",
+  yearly: "FREQ=YEARLY"
+};
+function repeatText(stored) {
+  try {
+    const rules = JSON.parse(stored);
+    const nth = (n) => n === -1 ? "last " : n ? `${n}. ` : "";
+    return rules.map((r) => `${r.interval && r.interval > 1 ? `every ${r.interval} ` : ""}${r.frequency}${r.byDay ? ` on ${r.byDay.map((d) => nth(d.nthOfPeriod) + d.day).join(", ")}` : ""}`).join("; ");
+  } catch {
+    return stored;
+  }
+}
+function reminder(v) {
+  const rel = /^(\d+)\s*(m|min|h|d|w)$/i.exec(v.trim());
+  if (rel) {
+    const n = Number(rel[1]);
+    const u = rel[2].toLowerCase();
+    return { offset: u === "d" ? `-P${n}D` : u === "w" ? `-P${n * 7}D` : `-PT${n}${u === "h" ? "H" : "M"}` };
+  }
+  const at = new Date(v);
+  if (Number.isNaN(at.getTime()))
+    throw new Fail(`Can't read reminder "${v}". Like: --remind 15m, 1h, 1d or 2027-01-05T09:00`);
+  return { at: at.toISOString() };
+}
+function loginFailed(status) {
+  if (status === 401)
+    return "Login failed (401): the code is wrong or used up. Run tasks login again.";
+  if ([402, 403, 451].includes(status) || status >= 520)
+    return `Login failed (${status}). A firewall or country block between this machine and the server probably refused it.`;
+  return `Login failed (${status})`;
+}
 async function resolveColumn(api, name, board) {
   const { boards } = await api.config();
   const scope = boards.filter((b) => !board || b.id === board);
@@ -501,7 +578,7 @@ async function resolveColumn(api, name, board) {
       return c.id;
   }
   const names = [...new Set(scope.flatMap((b) => b.columns.map((c) => c.name)))].join(", ");
-  throw new Fail(`No column ${name}. Columns: ${names}`);
+  throw new Fail(`No column ${name}. Columns: ${names}. Add one with: tasks columns add "${name}"`);
 }
 async function personId(api, name) {
   const { people } = await api.config();
@@ -545,10 +622,18 @@ async function patchFrom(api, f, current) {
   const parent = await resolveParent(api, f.parent);
   if (parent !== undefined)
     p.parent = parent;
+  const day = (v, what) => {
+    if (v === "" || v === "none")
+      return null;
+    const d = parseDateWords(v);
+    if (!d)
+      throw new Fail(`Can't read ${what} "${v}". Like: friday, tomorrow 9:00, in 3 days, 31 dec, 2027-01-15`);
+    return d;
+  };
   if (f.due !== undefined)
-    p.due = f.due === "" || f.due === "none" ? null : f.due;
+    p.due = day(f.due, "due date");
   if (f.start !== undefined)
-    p.start = f.start === "" || f.start === "none" ? null : f.start;
+    p.start = day(f.start, "start date");
   if (f.tag?.length || f.untag?.length) {
     const tags = new Set(current?.tags ?? []);
     for (const t of f.tag ?? [])
@@ -565,6 +650,30 @@ async function patchFrom(api, f, current) {
     p.progress = f.progress === "none" ? null : Number(f.progress);
   if (f.estimate !== undefined)
     p.estimate = Number(f.estimate);
+  if (f.remind?.length) {
+    p.reminders = f.remind.includes("none") ? [] : [...current?.reminders ?? [], ...f.remind.map(reminder)];
+    const hasDate = f.due && f.due !== "none" || f.due === undefined && current?.due;
+    if (p.reminders.some((r) => r.offset) && !hasDate)
+      throw new Fail("A reminder like 1d counts back from the due date; give --due too, or a moment like 2027-01-05T09:00");
+  }
+  if (f.repeat !== undefined) {
+    const r = f.repeat.toLowerCase();
+    if (!(r in REPEATS) && !r.startsWith("freq="))
+      throw new Fail(`Repeat ${Object.keys(REPEATS).join(", ")}, or an RRULE like FREQ=MONTHLY;BYMONTHDAY=1`);
+    p.recurrence = r in REPEATS ? REPEATS[r] ?? null : f.repeat.toUpperCase();
+  }
+  if (f.check?.length || f.tick?.length) {
+    const list = structuredClone(current?.checklist ?? []);
+    for (const text of f.check ?? [])
+      list.push({ id: crypto.randomUUID().slice(0, 8), text, done: false });
+    for (const t of f.tick ?? []) {
+      const i = /^\d+$/.test(t) ? Number(t) - 1 : list.findIndex((x) => x.text.toLowerCase().includes(t.toLowerCase()));
+      if (!list[i])
+        throw new Fail(`No checklist item ${t}; give its number (1 = first) or part of its text`);
+      list[i].done = true;
+    }
+    p.checklist = list;
+  }
   const sets = (f.field ?? []).map((kv) => {
     const i = kv.indexOf("=");
     if (i < 1)
@@ -622,7 +731,7 @@ function describe(e) {
     return s.length > 60 ? `${s.slice(0, 57)}\u2026` : s;
   };
   const who = e.by ? `${e.by.name} ` : "";
-  const via = e.source ? dim(` via ${e.source}`) : "";
+  const via = e.source ? dim(` via ${e.source}${e.by?.login ? ` (${e.by.login})` : ""}`) : "";
   if (e.kind === "created")
     return `${dim(new Date(e.at).toLocaleString())} ${who}created${via}`;
   const changes = (e.changes ?? []).map((c) => c.field === "description" ? "description" : `${c.field}: ${v(c.from)} \u2192 ${v(c.to)}`).join("; ");
@@ -654,6 +763,7 @@ Usage: tasks <command> [options]
   edit <n> [task options] [--json]                    Change a task
   start <n> | done <n> | reopen <n> | cancel <n>      Change status
   move <n> <column>                                   Move to a board column
+  columns | columns add <name> [--after C] | rename <C> <name> | rm <C> [--to C]   Board columns
   comment <n> <text|-|@file>                          Add a comment (Markdown)
   comment <n> --edit <id> <text>  / --delete <id>     Change or delete a comment (id: first characters)
   comment <n> --reply <id> <text>                     Reply to a comment
@@ -672,8 +782,14 @@ Task options:
   -p, --priority none|low|medium|high  -c, --column C  --type T  --parent N|none
   --due DATE|none  --start DATE|none  --tag T  --untag T  --assignee NAME|none  --progress 0-100  --estimate H
   --customer NAME|none  -F, --field NAME=VALUE|none
+  --remind 15m|1h|1d|DATETIME|none  --repeat daily|weekdays|weekly|monthly|yearly|none
+  --check "item" (add to the checklist)  --tick 2|"part of item"
 
-Queries: customer = Acme, tag = backup, customer in (Acme, Globex) and status = todo
+Queries: field op value, joined with and / or / not and brackets. Fields: status, column, type, tag, assignee,
+priority, due, parent, epic, blocked, number, title, and custom fields such as customer. Examples:
+  customer = Acme and tag = waiting      epic = 49      parent = #50      due < friday      assignee is empty
+  title contains backup                  due is overdue  customer in (Acme, Globex) and not status = done
+An unknown field is an error, so "No tasks" really means none match.
 
 Environment: TASKS_TOKEN and TASKS_URL override the saved login; TASKS_CREDENTIALS moves the file
 (default ${"$"}XDG_CONFIG_HOME/tasks/credentials.json).
@@ -848,13 +964,13 @@ async function login(args) {
   if (values.code) {
     const r = await post("/auth/cli", { code: values.code, name });
     if (r.status !== 201)
-      throw new Fail(String(r.body.detail ?? r.body.title ?? `Login failed (${r.status})`));
+      throw new Fail(String(r.body.detail ?? r.body.title ?? loginFailed(r.status)));
     token = String(r.body.token);
     granted = r.body.access;
   } else {
     const s = await post("/auth/cli/start", { name, access });
     if (s.status !== 201)
-      throw new Fail(String(s.body.detail ?? s.body.title ?? `Login failed (${s.status})`));
+      throw new Fail(String(s.body.detail ?? s.body.title ?? loginFailed(s.status)));
     const link = String(s.body.url);
     console.error(`Open this link and approve code ${bold(String(s.body.code))}:
 
@@ -881,7 +997,7 @@ async function login(args) {
         await Bun.sleep(interval);
         continue;
       }
-      throw new Fail(String(p.body.detail ?? p.body.title ?? `Login failed (${p.status})`));
+      throw new Fail(String(p.body.detail ?? p.body.title ?? loginFailed(p.status)));
     }
   }
   const session = await new TasksClient({ baseUrl: url, token, client: "cli" }).session();
@@ -890,7 +1006,7 @@ async function login(args) {
 }
 async function main(argv) {
   const [cmd, ...rest] = argv;
-  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h")
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h" || rest.includes("--help") || rest.includes("-h"))
     return void process.stdout.write(HELP);
   if (cmd === "--version" || cmd === "-v" || cmd === "version")
     return void console.log(VERSION);
@@ -959,7 +1075,7 @@ async function main(argv) {
       if (values.json)
         return out(true, t, () => {});
       const [all, cfg] = await Promise.all([api.tasks(), api.config()]);
-      show(t, all, cfg.people.people);
+      show(t, all, cfg.people.people, cfg.fields.fields);
       return;
     }
     case "new":
@@ -1073,6 +1189,49 @@ Nothing finished in the last ${days} days.`);
       for (const v of cfg.views)
         console.log(`${v.id.padEnd(14)} ${v.name}${v.query ? `  ${dim(v.query)}` : ""}`);
       return;
+    }
+    case "columns": {
+      const [sub, ...args] = rest;
+      const api = await client(sub ? "write" : "read");
+      const cfg = await api.config();
+      const board = cfg.boards.find((b) => b.id === cfg.config.defaultBoard) ?? cfg.boards[0];
+      if (!board)
+        throw new Fail("No board yet");
+      const find = (n) => board.columns.find((c) => c.id === n.toLowerCase() || c.name.toLowerCase() === n.toLowerCase());
+      const show = (b) => console.log(b.columns.map((c) => `${c.name} (${c.status})`).join("  \u2192  "));
+      if (!sub)
+        return show(board);
+      if (sub === "add") {
+        const { values, positionals } = parseArgs({
+          args,
+          allowPositionals: true,
+          options: { after: { type: "string" }, status: { type: "string" } }
+        });
+        const name = positionals.join(" ");
+        if (!name)
+          throw new Fail("Like: tasks columns add Waiting --after Doing");
+        const after = values.after ? find(values.after)?.id : board.columns.at(-2)?.id;
+        return show(await api.addColumn(board.id, { name, status: values.status ?? "in-process", after }));
+      }
+      if (sub === "rename") {
+        const [from, ...to] = args;
+        const col = from && find(from);
+        if (!col || !to.length)
+          throw new Fail("Like: tasks columns rename Waiting Blocked");
+        return show(await api.renameColumn(board.id, col.id, to.join(" ")));
+      }
+      if (sub === "rm") {
+        const { values, positionals } = parseArgs({
+          args,
+          allowPositionals: true,
+          options: { to: { type: "string" } }
+        });
+        const col = find(positionals.join(" "));
+        if (!col)
+          throw new Fail("Like: tasks columns rm Waiting --to Doing");
+        return show(await api.removeColumn(board.id, col.id, values.to ? find(values.to)?.id : undefined));
+      }
+      throw new Fail("tasks columns [add <name> --after <column> | rename <column> <name> | rm <column> --to <column>]");
     }
     case "templates": {
       const cfg = await (await client()).config();
@@ -1259,10 +1418,18 @@ Nothing finished in the last ${days} days.`);
     }
     case "colour":
     case "color": {
-      const [kind, name, tone] = rest;
+      const [kind, name, given] = rest;
       const tones = ["gray", "blue", "green", "teal", "amber", "orange", "red"];
+      if (kind === "accent") {
+        if (!name || !tones.includes(name))
+          throw new Fail(`Like: tasks colour accent blue. Colours: ${tones.join(", ")}`);
+        await (await client("write")).changeSettings({ accent: name });
+        console.log(`The accent is ${name} now.`);
+        return;
+      }
+      const tone = given;
       if (!kind || !name || !tone || !tones.includes(tone))
-        throw new Fail(`Like: tasks colour tag api red, tasks colour column Waiting amber, tasks colour customer Acme blue.
+        throw new Fail(`Like: tasks colour tag api red, tasks colour column Waiting amber, tasks colour customer Acme blue, tasks colour accent blue.
 Colours: ${tones.join(", ")}`);
       const api = await client("write");
       const cfg = await api.config();
@@ -1368,7 +1535,7 @@ Colours: ${tones.join(", ")}`);
         if (!list.length)
           console.log(dim("No comments yet."));
         for (const c of list) {
-          const head = `${bold(c.id.slice(0, 8))} ${dim(new Date(c.at).toLocaleString())} ${c.by?.name ?? ""}${c.source ? dim(` via ${c.source}`) : ""}${c.replyTo ? dim(` \u21B3 ${c.replyTo.slice(0, 8)}`) : ""}${c.editedAt && !c.deleted ? dim(" (edited)") : ""}`;
+          const head = `${bold(c.id.slice(0, 8))} ${dim(new Date(c.at).toLocaleString())} ${c.by?.name ?? ""}${c.source ? dim(` via ${c.source}${c.by?.login ? ` (${c.by.login})` : ""}`) : ""}${c.replyTo ? dim(` \u21B3 ${c.replyTo.slice(0, 8)}`) : ""}${c.editedAt && !c.deleted ? dim(" (edited)") : ""}`;
           console.log(head);
           console.log(c.deleted ? dim("  (deleted)") : (c.body ?? "").replace(/^/gm, "  "));
         }
