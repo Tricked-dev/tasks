@@ -24,12 +24,9 @@ description: Read, create and update tasks, epics, comments and history in tasks
 | Status | `tasks start 42`, `tasks done 42`, `tasks reopen 42`, `tasks cancel 42` |
 | Board column | `tasks move 42 Waiting` |
 | Comment | `tasks comment 42 "text"`, or pipe Markdown with `tasks comment 42 -` |
-| Read comments | `tasks comments 42` shows each comment with a short id |
-| Change a comment | `tasks comment 42 --edit a7bd "new text"`, `tasks comment 42 --delete a7bd`, `tasks comment 42 --reply a7bd "text"` |
-| Customer | `tasks new "Title" --customer Acme` (a new name is added to the list), `tasks edit 42 --customer none` |
-| Customers and tags | `tasks customers`, `tasks customers add Acme`, `tasks tags` |
-| Other fields | `tasks edit 42 -F severity=major` (`none` clears it) |
-| Filter | `tasks list "customer = Acme and tag = waiting"` |
+| Comments | `tasks comments 42`, then `tasks comment 42 --edit ID "text"`, `--delete ID` or `--reply ID "text"` |
+| Customer | `tasks edit 42 --customer Acme`; `tasks customers` lists them |
+| Fields | `tasks edit 42 -F name=value`; `tasks tags` lists tags |
 | Long description | `tasks edit 42 -d @notes.md` or `-d -` from stdin |
 | History | `tasks history 42` |
 | Attach files | `tasks attach 42 screenshot.png log.txt` |
