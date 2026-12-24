@@ -1698,6 +1698,9 @@ ${bold("Time in status")}`);
       const [id, ...files] = rest;
       if (!files.length)
         throw new Fail("Give one or more files, like: tasks attach 42 screenshot.png");
+      for (const f of files)
+        if (!await Bun.file(f).exists())
+          throw new Fail(`${f} doesn't exist`);
       const list = await Promise.all(files.map(async (f) => new File([await Bun.file(f).arrayBuffer()], basename(f), { type: Bun.file(f).type })));
       const r = await (await client("write")).upload(ref(id), list);
       for (const a of r.items)
