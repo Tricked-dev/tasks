@@ -103,6 +103,9 @@ class TasksClient {
   update(id, patch, etag) {
     return this.req("PATCH", `/tasks/${id}`, { body: patch, headers: { "If-Match": etag } });
   }
+  restore(uid) {
+    return this.req("POST", `/tasks/${encodeURIComponent(uid)}/restore`);
+  }
   remove(id, etag) {
     return this.req("DELETE", `/tasks/${id}`, { headers: { "If-Match": etag } });
   }
@@ -120,6 +123,25 @@ class TasksClient {
   }
   flow(days = 30) {
     return this.req("GET", `/stats/flow?days=${days}`);
+  }
+  addBoard(name) {
+    return this.req("POST", "/config/boards", { body: { name } });
+  }
+  renameBoard(board, name) {
+    return this.req("PATCH", `/config/boards/${encodeURIComponent(board)}`, { body: { name } });
+  }
+  removeBoard(board, moveTo) {
+    const q = moveTo ? `?moveTo=${encodeURIComponent(moveTo)}` : "";
+    return this.req("DELETE", `/config/boards/${encodeURIComponent(board)}${q}`);
+  }
+  hooks() {
+    return this.req("GET", "/hooks");
+  }
+  addGithubHook() {
+    return this.req("POST", "/hooks/github");
+  }
+  removeHook(id) {
+    return this.req("DELETE", `/hooks/${encodeURIComponent(id)}`);
   }
   addColumn(board, column) {
     return this.req("POST", `/config/boards/${encodeURIComponent(board)}/columns`, { body: column });
@@ -515,6 +537,7 @@ var TASK_OPTIONS = {
   priority: { type: "string", short: "p" },
   type: { type: "string" },
   column: { type: "string", short: "c" },
+  board: { type: "string", short: "b" },
   parent: { type: "string" },
   due: { type: "string" },
   start: { type: "string" },
@@ -617,8 +640,20 @@ async function patchFrom(api, f, current) {
   }
   if (f.type !== undefined)
     p.type = f.type;
+  if (f.board !== undefined) {
+    const { boards } = await api.config();
+    const want = f.board.toLowerCase();
+    const b = boards.find((x) => x.id === want || x.name.toLowerCase() === want);
+    if (!b)
+      throw new Fail(`No board ${f.board}. Boards: ${boards.map((x) => x.name).join(", ")}`);
+    p.board = b.id;
+    if (f.column === undefined) {
+      const same = b.columns.find((c) => c.id === current?.column) ?? b.columns.find((c) => c.status === current?.status);
+      p.column = (same ?? b.columns[0]).id;
+    }
+  }
   if (f.column !== undefined)
-    p.column = await resolveColumn(api, f.column, current?.board);
+    p.column = await resolveColumn(api, f.column, p.board ?? current?.board);
   const parent = await resolveParent(api, f.parent);
   if (parent !== undefined)
     p.parent = parent;
@@ -734,7 +769,14 @@ function describe(e) {
   const via = e.source ? dim(` via ${e.source}${e.by?.login ? ` (${e.by.login})` : ""}`) : "";
   if (e.kind === "created")
     return `${dim(new Date(e.at).toLocaleString())} ${who}created${via}`;
-  const changes = (e.changes ?? []).map((c) => c.field === "description" ? "description" : `${c.field}: ${v(c.from)} \u2192 ${v(c.to)}`).join("; ");
+  const brief = (field, x) => {
+    if (field === "checklist" && Array.isArray(x))
+      return `${x.filter((i) => i.done).length} of ${x.length} done`;
+    if (Array.isArray(x) && x.length && typeof x[0] === "object")
+      return `${x.length} item${x.length === 1 ? "" : "s"}`;
+    return v(x);
+  };
+  const changes = (e.changes ?? []).map((c) => c.field === "description" ? "description" : `${c.field}: ${brief(c.field, c.from)} \u2192 ${brief(c.field, c.to)}`).join("; ");
   return `${dim(new Date(e.at).toLocaleString())} ${who}${e.kind}${changes ? ` ${changes}` : ""}${via}`;
 }
 var HELP = `tasks ${VERSION}
@@ -764,7 +806,9 @@ Usage: tasks <command> [options]
   edit <n> [task options] [--json]                    Change a task
   start <n> | done <n> | reopen <n> | cancel <n>      Change status
   move <n> <column>                                   Move to a board column
-  columns | columns add <name> [--after C] | rename <C> <name> | rm <C> [--to C]   Board columns
+  columns | columns add <name> [--after C] | rename <C> <name> | rm <C> [--to C]   Board columns (--board B)
+  boards | boards add <name> | rename <board> <name> | rm <board> [--to B]   Boards; --board puts tasks on one
+  hooks | hooks github | hooks devops | hooks rm <id>   Pull requests that mention #42 move task 42
   comment <n> <text|-|@file>                          Add a comment (Markdown)
   comment <n> --edit <id> <text>  / --delete <id>     Change or delete a comment (id: first characters)
   comment <n> --reply <id> <text>                     Reply to a comment
@@ -780,7 +824,7 @@ Usage: tasks <command> [options]
 
 Task options:
   -t, --title T  -d, --description TEXT|-|@file  -s, --status todo|doing|done|cancelled
-  -p, --priority none|low|medium|high  -c, --column C  --type T  --parent N|none
+  -p, --priority none|low|medium|high  -c, --column C  -b, --board B  --type T  --parent N|none
   --due DATE|none  --start DATE|none  --tag T  --untag T  --assignee NAME|none  --progress 0-100  --estimate H
   --customer NAME|none  -F, --field NAME=VALUE|none
   --remind 15m|1h|1d|DATETIME|none  --repeat daily|weekdays|weekly|monthly|yearly|none
@@ -1192,11 +1236,91 @@ Nothing finished in the last ${days} days.`);
         console.log(`${v.id.padEnd(14)} ${v.name}${v.query ? `  ${dim(v.query)}` : ""}`);
       return;
     }
-    case "columns": {
+    case "hooks": {
+      const [sub, arg] = rest;
+      const api = await client(sub ? "write" : "read");
+      const base = (await loadCredentials())?.url ?? DEFAULT_URL;
+      if (sub === "github") {
+        const h = await api.addGithubHook();
+        console.log(`GitHub \u2192 repo Settings \u2192 Webhooks \u2192 Add webhook
+  Payload URL   ${base}${h.path}
+  Content type  application/json
+  Secret        ${h.secret}
+  Events        Pull requests
+Shown once. Mention #42 in a PR title, description or branch to move task 42.`);
+        return;
+      }
+      if (sub === "devops") {
+        console.log(`Azure DevOps \u2192 Project settings \u2192 Service hooks \u2192 Web Hooks, for "Pull request created", "updated" and "merged"
+  URL      ${base}/api/v1/hooks/devops
+  Header   Authorization: Bearer <token>
+Make the token its own login, so you can revoke it alone:
+  TASKS_CREDENTIALS=/tmp/devops.json tasks login --name "Azure DevOps" --no-open && TASKS_CREDENTIALS=/tmp/devops.json tasks token
+Mention #42 or AB#42 in a PR to move task 42.`);
+        return;
+      }
+      if (sub === "rm") {
+        if (!arg)
+          throw new Fail("Like: tasks hooks rm <id>");
+        await api.removeHook(arg);
+        console.log(`Removed hook ${arg}`);
+        return;
+      }
+      const { items } = await api.hooks();
+      if (!items.length)
+        console.log("No hooks. Add one: tasks hooks github | tasks hooks devops");
+      for (const h of items)
+        console.log(`${h.id}  ${h.kind}  ${new Date(h.created_at * 1000).toLocaleDateString()}`);
+      return;
+    }
+    case "boards": {
       const [sub, ...args] = rest;
       const api = await client(sub ? "write" : "read");
       const cfg = await api.config();
-      const board = cfg.boards.find((b) => b.id === cfg.config.defaultBoard) ?? cfg.boards[0];
+      if (!sub) {
+        for (const b of cfg.boards)
+          console.log(`${b.id.padEnd(16)} ${b.name}${b.id === cfg.config.defaultBoard ? dim(" (default)") : ""}`);
+        return;
+      }
+      if (sub === "add") {
+        const name = args.join(" ");
+        if (!name)
+          throw new Fail('Like: tasks boards add "Client work"');
+        const b = await api.addBoard(name);
+        console.log(`Added board ${b.name} (${b.id}). Put tasks on it with --board ${b.id}`);
+        return;
+      }
+      if (sub === "rename") {
+        const [from, ...to] = args;
+        const b = cfg.boards.find((x) => x.id === from?.toLowerCase() || x.name.toLowerCase() === from?.toLowerCase());
+        if (!b || !to.length)
+          throw new Fail("Like: tasks boards rename work Client work");
+        console.log(`Renamed to ${(await api.renameBoard(b.id, to.join(" "))).name}`);
+        return;
+      }
+      if (sub === "rm") {
+        const { values, positionals } = parseArgs({
+          args,
+          allowPositionals: true,
+          options: { to: { type: "string" } }
+        });
+        const find = (n) => cfg.boards.find((x) => x.id === n?.toLowerCase() || x.name.toLowerCase() === n?.toLowerCase());
+        const b = find(positionals.join(" "));
+        if (!b)
+          throw new Fail("Like: tasks boards rm Editor --to default");
+        await api.removeBoard(b.id, values.to ? find(values.to)?.id : undefined);
+        console.log(`Removed board ${b.name}`);
+        return;
+      }
+      throw new Fail("tasks boards [add <name> | rename <board> <name> | rm <board> --to <board>]");
+    }
+    case "columns": {
+      const flagAt = rest.findIndex((x) => x === "--board" || x === "-b");
+      const boardName = flagAt >= 0 ? rest.splice(flagAt, 2)[1] : undefined;
+      const [sub, ...args] = rest;
+      const api = await client(sub ? "write" : "read");
+      const cfg = await api.config();
+      const board = boardName ? cfg.boards.find((b) => b.id === boardName.toLowerCase() || b.name.toLowerCase() === boardName.toLowerCase()) : cfg.boards.find((b) => b.id === cfg.config.defaultBoard) ?? cfg.boards[0];
       if (!board)
         throw new Fail("No board yet");
       const find = (n) => board.columns.find((c) => c.id === n.toLowerCase() || c.name.toLowerCase() === n.toLowerCase());
