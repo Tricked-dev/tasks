@@ -108,11 +108,25 @@ class TasksClient {
   history(id, groups) {
     return this.req("GET", `/tasks/${id}/history${groups?.length ? `?group=${groups.join(",")}` : ""}`);
   }
-  comment(id, body, idempotencyKey = crypto.randomUUID()) {
+  comment(id, body, replyTo, idempotencyKey = crypto.randomUUID()) {
     return this.req("POST", `/tasks/${id}/comments`, {
-      body: { body },
+      body: { body, replyTo },
       headers: { "Idempotency-Key": idempotencyKey }
     });
+  }
+  addFieldOption(field, name, fieldName) {
+    return this.req("POST", `/config/fields/${encodeURIComponent(field)}/options`, { body: { name, fieldName } });
+  }
+  comments(id) {
+    return this.history(id, ["comments"]).then((h) => h.comments);
+  }
+  editComment(id, commentId, body) {
+    return this.req("PATCH", `/tasks/${id}/comments/${encodeURIComponent(commentId)}`, {
+      body: { body }
+    });
+  }
+  deleteComment(id, commentId) {
+    return this.req("DELETE", `/tasks/${id}/comments/${encodeURIComponent(commentId)}`);
   }
   attachments(id, trash = false) {
     return this.req("GET", `/tasks/${id}/attachments${trash ? "?trash=1" : ""}`).then((r) => r.items);
@@ -296,6 +310,8 @@ var TASK_OPTIONS = {
   assignee: { type: "string", multiple: true },
   progress: { type: "string" },
   estimate: { type: "string" },
+  customer: { type: "string" },
+  field: { type: "string", short: "F", multiple: true },
   json: { type: "boolean" }
 };
 async function resolveColumn(api, name, board) {
@@ -361,6 +377,37 @@ async function patchFrom(api, f, current) {
     p.progress = f.progress === "none" ? null : Number(f.progress);
   if (f.estimate !== undefined)
     p.estimate = Number(f.estimate);
+  const sets = (f.field ?? []).map((kv) => {
+    const i = kv.indexOf("=");
+    if (i < 1)
+      throw new Fail(`Give fields as name=value, not "${kv}".`);
+    return [kv.slice(0, i).trim(), kv.slice(i + 1).trim()];
+  });
+  if (f.customer !== undefined)
+    sets.push(["customer", f.customer]);
+  if (sets.length) {
+    const { fields: cfg } = await api.config();
+    const fields = { ...current?.fields ?? {} };
+    for (const [key, value] of sets) {
+      const want = key.toLowerCase();
+      const def = cfg.fields.find((x) => x.id.toLowerCase() === want || x.name.toLowerCase() === want);
+      const id = def?.id ?? (want === "customer" ? "customer" : undefined);
+      if (!id)
+        throw new Fail(`No field ${key}. Fields: ${cfg.fields.map((x) => x.name).join(", ")}`);
+      if (value === "" || value === "none") {
+        delete fields[id];
+        continue;
+      }
+      if (!def || def.type === "select") {
+        const known = def?.options.find((o) => o.id === value || o.name.toLowerCase() === value.toLowerCase());
+        fields[id] = known ? known.id : (await api.addFieldOption(id, value, id === "customer" ? "Customer" : undefined)).option.id;
+      } else if (def.type === "number")
+        fields[id] = Number(value);
+      else
+        fields[id] = value;
+    }
+    p.fields = fields;
+  }
   return p;
 }
 async function update(api, id, build) {
@@ -410,16 +457,24 @@ Usage: tasks <command> [options]
   start <n> | done <n> | reopen <n> | cancel <n>      Change status
   move <n> <column>                                   Move to a board column
   comment <n> <text|-|@file>                          Add a comment (Markdown)
+  comment <n> --edit <id> <text>  / --delete <id>     Change or delete a comment (id: first characters)
+  comment <n> --reply <id> <text>                     Reply to a comment
+  comments <n> [--json]                               List comments with their ids
   history <n> [--json]                                What changed, by whom and when
   attach <n> <file...>                                Upload attachments
   rm <n> [--yes]                                      Delete a task
   open <n>                                            Open the task in the browser
   watch [query] [-f field...] [--json]                Stream changes as they happen, optionally only some fields
+  customers [--json] | customers add <name>           List or add customers (new names are also added by --customer)
+  tags [--json]                                       Tags in use, with how many open tasks carry each
 
 Task options:
   -t, --title T  -d, --description TEXT|-|@file  -s, --status todo|doing|done|cancelled
   -p, --priority none|low|medium|high  -c, --column C  --type T  --parent N|none
   --due DATE|none  --start DATE|none  --tag T  --untag T  --assignee A  --progress 0-100  --estimate H
+  --customer NAME|none  -F, --field NAME=VALUE|none
+
+Queries: customer = Acme, tag = backup, customer in (Acme, Globex) and status = todo
 
 Environment: TASKS_TOKEN and TASKS_URL override the saved login; TASKS_CREDENTIALS moves the file
 (default ${"$"}XDG_CONFIG_HOME/tasks/credentials.json).
@@ -735,13 +790,100 @@ async function main(argv) {
       return;
     }
     case "comment": {
-      const [id, ...text] = rest;
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          edit: { type: "string", short: "e" },
+          delete: { type: "string" },
+          reply: { type: "string", short: "r" }
+        }
+      });
+      const [id, ...text] = positionals;
+      const api = await client("write");
+      const full = async (short) => {
+        const hits = (await api.comments(ref(id))).filter((c) => c.id.startsWith(short) && !c.deleted);
+        if (hits.length !== 1)
+          throw new Fail(hits.length ? `"${short}" matches more than one comment` : `No comment ${short}`);
+        return hits[0].id;
+      };
+      if (values.delete) {
+        await api.deleteComment(ref(id), await full(values.delete));
+        console.error(green("Deleted the comment"));
+        return;
+      }
       const body = await textArg(text.join(" ") || "-");
       if (!body?.trim())
         throw new Fail("Give the comment text, or - to read it from stdin.");
-      await (await client("write")).comment(ref(id), body);
-      console.error(green("Commented"));
+      if (values.edit) {
+        await api.editComment(ref(id), await full(values.edit), body);
+        console.error(green("Comment changed"));
+        return;
+      }
+      const c = await api.comment(ref(id), body, values.reply ? await full(values.reply) : undefined);
+      console.error(`${green("Commented")} ${dim(c.id.slice(0, 8))}`);
       return;
+    }
+    case "customers": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } }
+      });
+      if (positionals[0] === "add") {
+        const name = positionals.slice(1).join(" ").trim();
+        if (!name)
+          throw new Fail("Give the customer's name: tasks customers add Acme");
+        const r = await (await client("write")).addFieldOption("customer", name, "Customer");
+        console.error(r.created ? green(`Added ${r.option.name}`) : dim(`${r.option.name} is already there`));
+        return;
+      }
+      const api = await client();
+      const [{ fields }, tasks] = await Promise.all([api.config(), api.tasks()]);
+      const options = fields.fields.find((f) => f.id === "customer")?.options ?? [];
+      const rows = options.map((o) => ({
+        ...o,
+        open: tasks.filter((t) => t.fields?.customer === o.id && t.status !== "completed" && t.status !== "cancelled").length
+      }));
+      return out(!!values.json, rows, () => {
+        if (!rows.length)
+          console.log(dim("No customers yet. Add one: tasks customers add <name>"));
+        for (const r of rows)
+          console.log(`${r.name} ${dim(`${r.open} open`)}`);
+      });
+    }
+    case "tags": {
+      const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
+      const tasks = await (await client()).tasks();
+      const counts = new Map;
+      for (const t of tasks)
+        if (t.status !== "completed" && t.status !== "cancelled")
+          for (const tag of t.tags)
+            counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      const rows = [...counts].sort((a, b) => b[1] - a[1]).map(([tag, open]) => ({ tag, open }));
+      return out(!!values.json, rows, () => {
+        if (!rows.length)
+          console.log(dim("No tags on open tasks."));
+        for (const r of rows)
+          console.log(`#${r.tag} ${dim(`${r.open} open`)}`);
+      });
+    }
+    case "comments": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } }
+      });
+      const list = await (await client()).comments(ref(positionals[0]));
+      return out(!!values.json, list, () => {
+        if (!list.length)
+          console.log(dim("No comments yet."));
+        for (const c of list) {
+          const head = `${bold(c.id.slice(0, 8))} ${dim(new Date(c.at).toLocaleString())} ${c.by?.name ?? ""}${c.source ? dim(` via ${c.source}`) : ""}${c.replyTo ? dim(` \u21B3 ${c.replyTo.slice(0, 8)}`) : ""}${c.editedAt && !c.deleted ? dim(" (edited)") : ""}`;
+          console.log(head);
+          console.log(c.deleted ? dim("  (deleted)") : (c.body ?? "").replace(/^/gm, "  "));
+        }
+      });
     }
     case "history":
     case "log": {
@@ -756,8 +898,8 @@ async function main(argv) {
           if (!e.kind.startsWith("comment"))
             console.log(describe(e));
         for (const c of h.comments)
-          if (c.kind === "comment")
-            console.log(`${dim(new Date(c.at).toLocaleString())} ${c.by?.name ?? ""} commented: ${(c.body ?? "").split(`
+          if (c.kind === "comment" && !c.deleted)
+            console.log(`${dim(new Date(c.at).toLocaleString())} ${c.by?.name ?? ""} commented ${dim(c.id.slice(0, 8))}: ${(c.body ?? "").split(`
 `)[0]}`);
         if (h.statusSpans.length) {
           console.log(`
