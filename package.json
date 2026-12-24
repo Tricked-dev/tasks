@@ -6,7 +6,8 @@
     "tasks": "./plugins/tasks/bin/tasks"
   },
   "files": [
-    "plugins/tasks/bin/tasks"
+    "plugins/tasks/bin/tasks",
+    "plugins/tasks/skills"
   ],
   "engines": {
     "bun": ">=1.2"

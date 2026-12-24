@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // @bun
 
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
@@ -113,6 +114,12 @@ class TasksClient {
       body: { body, replyTo },
       headers: { "Idempotency-Key": idempotencyKey }
     });
+  }
+  changeColour(change) {
+    return this.req("PATCH", "/config/colours", { body: change });
+  }
+  changeSettings(change) {
+    return this.req("PATCH", "/config/settings", { body: change });
   }
   addPerson(name) {
     return this.req("POST", "/config/people", { body: { name } });
@@ -294,6 +301,32 @@ ${bold("Subtasks")}`);
     for (const c of children)
       console.log(line(c));
   }
+  const own = {
+    "blocked-by": "blocked by",
+    "duplicate-of": "duplicate of",
+    "comes-after": "comes after",
+    related: "related to"
+  };
+  const back = {
+    "blocked-by": "blocks",
+    "duplicate-of": "duplicated by",
+    "comes-after": "comes before",
+    related: "related to"
+  };
+  const rel = [];
+  for (const l of t.links)
+    if (l.type !== "web" && byUid.get(l.uid))
+      rel.push([own[l.type], byUid.get(l.uid)]);
+  for (const o of all)
+    for (const l of o.links)
+      if (l.type !== "web" && l.uid === t.uid && !rel.some(([, x]) => x.uid === o.uid))
+        rel.push([back[l.type], o]);
+  if (rel.length) {
+    console.log(`
+${bold("Relations")}`);
+    for (const [label, o] of rel)
+      console.log(`${dim(label.padEnd(14))}${line(o)}`);
+  }
   if (t.checklist.length) {
     console.log(`
 ${bold("Checklist")}`);
@@ -472,6 +505,10 @@ Usage: tasks <command> [options]
 
   list [query] [--all] [--archived] [--json]          Open tasks, or those matching a query
   archive <n...> | unarchive <n...>                   Take tasks off the board, or bring them back
+  link <n> blocks|blocked-by|duplicates|after|before|relates <m>   Relate two tasks; unlink <n> <m>
+  skills install codex|antigravity                    Add the tasks skill to Codex or Antigravity
+  settings [auto-archive <days|off> | time-zone <tz>]  Show or change account settings
+  colour <tag|column|type|field> <name> <colour>      Colour a tag, column, type or choice
   show <n> [--json]                                   One task with subtasks and description
   new <title> [task options] [--json]                 Create a task
   edit <n> [task options] [--json]                    Change a task
@@ -796,6 +833,70 @@ async function main(argv) {
       const t = await update(api, ref(positionals[0]), (cur) => patchFrom(api, values, cur));
       return out(!!values.json, t, () => console.log(`${green("Updated")} ${line(t)}`));
     }
+    case "skills": {
+      const [sub, tool] = rest;
+      const dirs = {
+        codex: join(homedir(), ".codex", "skills"),
+        antigravity: join(homedir(), ".gemini", "config", "skills")
+      };
+      if (sub !== "install" || !tool || !dirs[tool])
+        throw new Fail("Like: tasks skills install codex (or antigravity)");
+      const source = join(dirname(Bun.main), "..", "skills", "tasks");
+      if (!existsSync(join(source, "SKILL.md")))
+        throw new Fail("This copy of tasks has no skill; install it with bun add -g github:Tricked-dev/tasks");
+      const target = join(dirs[tool], "tasks");
+      mkdirSync(dirs[tool], { recursive: true });
+      rmSync(target, { recursive: true, force: true });
+      symlinkSync(source, target, "dir");
+      console.log(`${green("Linked")} ${target}; it updates with tasks. Restart ${tool} to load it.`);
+      return;
+    }
+    case "link": {
+      const [a, word, b] = rest;
+      const kinds = {
+        blocks: { type: "blocked-by", flip: true },
+        "blocked-by": { type: "blocked-by", flip: false },
+        duplicates: { type: "duplicate-of", flip: false },
+        "duplicate-of": { type: "duplicate-of", flip: false },
+        after: { type: "comes-after", flip: false },
+        before: { type: "comes-after", flip: true },
+        relates: { type: "related", flip: false },
+        related: { type: "related", flip: false }
+      };
+      const kind = word ? kinds[word] : undefined;
+      if (!a || !b || !kind)
+        throw new Fail("Like: tasks link 42 blocks 43 (or blocked-by, duplicates, after, before, relates)");
+      const api = await client("write");
+      const [from, to] = kind.flip ? [b, a] : [a, b];
+      const [target, source] = await Promise.all([api.task(ref(to)), api.task(ref(from))]);
+      if (source.links.some((l) => l.type === kind.type && l.uid === target.uid)) {
+        console.log("Already linked.");
+        return;
+      }
+      const t = await update(api, source.uid, (cur) => ({
+        links: [...cur.links, { type: kind.type, uid: target.uid }]
+      }));
+      console.log(line(t));
+      return;
+    }
+    case "unlink": {
+      const [a, b] = rest;
+      if (!a || !b)
+        throw new Fail("Like: tasks unlink 42 43");
+      const api = await client("write");
+      const [ta, tb] = await Promise.all([api.task(ref(a)), api.task(ref(b))]);
+      let changed = false;
+      for (const [x, y] of [
+        [ta, tb],
+        [tb, ta]
+      ])
+        if (x.links.some((l) => l.type !== "web" && l.uid === y.uid)) {
+          await update(api, x.uid, (cur) => ({ links: cur.links.filter((l) => l.type === "web" || l.uid !== y.uid) }));
+          changed = true;
+        }
+      console.log(changed ? `Unlinked #${ta.number} and #${tb.number}.` : "They weren't linked.");
+      return;
+    }
     case "archive":
     case "unarchive": {
       const api = await client("write");
@@ -902,6 +1003,62 @@ async function main(argv) {
         for (const r of rows)
           console.log(`${r.name} ${dim(`${r.open} open`)}`);
       });
+    }
+    case "colour":
+    case "color": {
+      const [kind, name, tone] = rest;
+      const tones = ["gray", "blue", "green", "teal", "amber", "orange", "red"];
+      if (!kind || !name || !tone || !tones.includes(tone))
+        throw new Fail(`Like: tasks colour tag api red, tasks colour column Waiting amber, tasks colour customer Acme blue.
+Colours: ${tones.join(", ")}`);
+      const api = await client("write");
+      const cfg = await api.config();
+      const lc = name.toLowerCase();
+      if (kind === "tag")
+        await api.changeColour({ kind: "tag", id: name, tone });
+      else if (kind === "column") {
+        const board = cfg.boards.find((b) => b.id === cfg.config.defaultBoard) ?? cfg.boards[0];
+        const col = board?.columns.find((c) => c.id === lc || c.name.toLowerCase() === lc);
+        if (!board || !col)
+          throw new Fail(`No column ${name}; columns: ${board?.columns.map((c) => c.name).join(", ")}`);
+        await api.changeColour({ kind: "column", id: col.id, board: board.id, tone });
+      } else if (kind === "type") {
+        const t = cfg.fields.types.find((x) => x.id === lc || x.name.toLowerCase() === lc);
+        if (!t)
+          throw new Fail(`No type ${name}; types: ${cfg.fields.types.map((x) => x.name).join(", ")}`);
+        await api.changeColour({ kind: "type", id: t.id, tone });
+      } else {
+        const field = cfg.fields.fields.find((f) => f.id === kind || f.name.toLowerCase() === kind.toLowerCase());
+        const o = field?.options.find((x) => x.id === lc || x.name.toLowerCase() === lc);
+        if (!field || !o)
+          throw new Fail(`No ${kind} called ${name}`);
+        await api.changeColour({ kind: "option", field: field.id, id: o.id, tone });
+      }
+      console.log(`${name} is ${tone} now.`);
+      return;
+    }
+    case "settings": {
+      const [key, value] = rest;
+      if (!key) {
+        const cfg = await (await client()).config();
+        console.log(`auto-archive  ${cfg.config.autoArchiveDays || "off"}${cfg.config.autoArchiveDays ? " days" : ""}`);
+        console.log(`time-zone     ${cfg.config.timeZone}`);
+        return;
+      }
+      const api = await client("write");
+      if (key === "auto-archive") {
+        const days = value === "off" ? 0 : Number(value);
+        if (!Number.isInteger(days) || days < 0)
+          throw new Fail("Give days or off, like: tasks settings auto-archive 30");
+        const s = await api.changeSettings({ autoArchiveDays: days });
+        console.log(s.autoArchiveDays ? `Done tasks leave the board after ${s.autoArchiveDays} days.` : "Auto-archive is off.");
+        return;
+      }
+      if (key === "time-zone" && value) {
+        console.log(`Time zone: ${(await api.changeSettings({ timeZone: value })).timeZone}`);
+        return;
+      }
+      throw new Fail("Settings: auto-archive <days|off>, time-zone <zone>");
     }
     case "customers": {
       const { values, positionals } = parseArgs({
