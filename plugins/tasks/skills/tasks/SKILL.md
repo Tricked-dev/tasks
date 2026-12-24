@@ -16,14 +16,15 @@ description: Read, create and update tasks, epics, comments and history in tasks
 
 | Goal | Command |
 | --- | --- |
-| Open tasks | `tasks list` (add `--all` for done ones, a query to search, `--json` for data) |
+| Open tasks | `tasks list` (add `--all` for done ones, a query to search, `--view mine` for a saved view, `--json` for data) |
 | One task | `tasks show 42` or `tasks show 42 --json` |
-| Create | `tasks new "Title" -d "Markdown" --type epic` |
+| Create | `tasks new "Title" -d "Markdown" --type epic`; `--template bug` starts from a template (`tasks templates`) |
 | Create under an epic or story | `tasks new "Title" --parent 12` |
 | Change fields | `tasks edit 42 -t "New title" -p high --tag api --due 2027-01-31` |
 | Status | `tasks start 42`, `tasks done 42`, `tasks reopen 42`, `tasks cancel 42` |
 | Board column | `tasks move 42 Waiting` |
-| Relations | `tasks link 42 blocks 43` (or `blocked-by`, `duplicates`, `relates`); `tasks unlink 42 43` |
+| Relations | `tasks link 42 blocks 43` (or `blocked-by`, `duplicates`, `relates`), `tasks link 42 <url>`; `tasks unlink 42 43` |
+| Branch name | `tasks branch 42` |
 | Archive | `tasks archive 42`, `tasks unarchive 42`; `tasks list --archived` |
 | Comment | `tasks comment 42 "text"`, or pipe Markdown with `tasks comment 42 -` |
 | Comments | `tasks comments 42`, then `tasks comment 42 --edit ID "text"`, `--delete ID` or `--reply ID "text"` |
