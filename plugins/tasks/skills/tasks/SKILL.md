@@ -23,6 +23,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 | Change fields | `tasks edit 42 -t "New title" -p high --tag api --due 2027-01-31` |
 | Status | `tasks start 42`, `tasks done 42`, `tasks reopen 42`, `tasks cancel 42` |
 | Board column | `tasks move 42 Waiting` |
+| Archive | `tasks archive 42`, `tasks unarchive 42`; `tasks list --archived` |
 | Comment | `tasks comment 42 "text"`, or pipe Markdown with `tasks comment 42 -` |
 | Comments | `tasks comments 42`, then `tasks comment 42 --edit ID "text"`, `--delete ID` or `--reply ID "text"` |
 | Customer | `tasks edit 42 --customer Acme`; `tasks customers` lists them |

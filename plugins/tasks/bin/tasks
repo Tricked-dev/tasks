@@ -470,7 +470,8 @@ Usage: tasks <command> [options]
   whoami                                              Show who you are signed in as
   token                                               Print the saved token, for TASKS_TOKEN in CI or cloud machines
 
-  list [query] [--all] [--json]                       Open tasks, or those matching a query
+  list [query] [--all] [--archived] [--json]          Open tasks, or those matching a query
+  archive <n...> | unarchive <n...>                   Take tasks off the board, or bring them back
   show <n> [--json]                                   One task with subtasks and description
   new <title> [task options] [--json]                 Create a task
   edit <n> [task options] [--json]                    Change a task
@@ -742,12 +743,17 @@ async function main(argv) {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { all: { type: "boolean", short: "a" }, json: { type: "boolean" } }
+        options: {
+          all: { type: "boolean", short: "a" },
+          archived: { type: "boolean" },
+          json: { type: "boolean" }
+        }
       });
       const api = await client();
       const q = positionals.join(" ") || undefined;
       let items = await api.tasks(q);
-      if (!values.all && !q)
+      items = items.filter((t) => values.archived ? !!t.archivedAt : !t.archivedAt);
+      if (!values.all && !values.archived && !q)
         items = items.filter((t) => t.status !== "completed" && t.status !== "cancelled");
       items.sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
       return out(!!values.json, items, () => {
@@ -789,6 +795,17 @@ async function main(argv) {
       const api = await client("write");
       const t = await update(api, ref(positionals[0]), (cur) => patchFrom(api, values, cur));
       return out(!!values.json, t, () => console.log(`${green("Updated")} ${line(t)}`));
+    }
+    case "archive":
+    case "unarchive": {
+      const api = await client("write");
+      const ids = rest.filter((a) => !a.startsWith("-"));
+      if (!ids.length)
+        throw new Fail(`Give task numbers, like: tasks ${cmd} 42 43`);
+      const archivedAt = cmd === "archive" ? new Date().toISOString() : null;
+      for (const id of ids)
+        console.log(line(await update(api, ref(id), () => ({ archivedAt }))));
+      return;
     }
     case "start":
     case "done":
