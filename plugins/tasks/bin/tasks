@@ -743,6 +743,7 @@ Usage: tasks <command> [options]
 
   login [--read] [--name N] [--url URL] [--no-open]   Sign in through a link opened in your browser
   login --code CODE                                   Sign in with a code from Settings
+  login --scope "epic = 12"                           Limit the login to matching tasks and those under them
   logout                                              Forget the saved login
   whoami                                              Show who you are signed in as
   token                                               Print the saved token, for TASKS_TOKEN in CI or cloud machines
@@ -943,6 +944,7 @@ async function login(args) {
     options: {
       read: { type: "boolean" },
       name: { type: "string" },
+      scope: { type: "string" },
       url: { type: "string" },
       code: { type: "string" },
       "no-open": { type: "boolean" }
@@ -968,7 +970,7 @@ async function login(args) {
     token = String(r.body.token);
     granted = r.body.access;
   } else {
-    const s = await post("/auth/cli/start", { name, access });
+    const s = await post("/auth/cli/start", { name, access, scope: values.scope });
     if (s.status !== 201)
       throw new Fail(String(s.body.detail ?? s.body.title ?? loginFailed(s.status)));
     const link = String(s.body.url);

@@ -10,7 +10,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 1. This plugin puts `tasks` on PATH and updates it together with these skills. It needs `bun`. Outside Claude Code it can be installed with `bun add -g github:Tricked-dev/tasks`. For Codex or Antigravity, then run `tasks skills install codex` or `tasks skills install antigravity`.
 2. Check the login with `tasks whoami`. Exit code 2 means not signed in.
 3. To sign in, run `tasks login --no-open --name "Claude: <project>"` in the background; the name shows in task history. It prints a link and a code, then waits up to 10 minutes. Give the user the link and the code, ask them to open it and approve, and wait for the command to print `Signed in`. Never approve it yourself.
-4. Cloud threads lose the saved login. For a whole project, the user signs in once and puts the output of `tasks token` in the project's `TASKS_TOKEN` environment variable. Never print the token in chat or write it to a file in the project.
+4. Cloud threads lose the saved login. For a whole project, the user signs in once and puts the output of `tasks token` in the project's `TASKS_TOKEN` environment variable. `--scope "epic = 12"` on `tasks login` limits a shared login to that part of the board. Never print the token in chat or write it to a file in the project.
 
 ## Commands
 
