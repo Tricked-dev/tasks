@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "bin": {
-    "tasks": "./tasks.js"
+    "tasks": "./plugins/tasks/bin/tasks"
   },
   "files": [
-    "tasks.js"
+    "plugins/tasks/bin/tasks"
   ],
   "engines": {
     "bun": ">=1.2"

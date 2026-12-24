@@ -1,6 +1,5 @@
 {
   "name": "tasks",
-  "version": "0.1.0",
   "description": "Track work in tasks.tricked.dev from Claude Code with the tasks CLI",
   "author": {
     "name": "Tricked"

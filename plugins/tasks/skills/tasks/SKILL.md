@@ -7,7 +7,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 
 ## Install and sign in
 
-1. Check for the CLI with `command -v tasks`. If it is missing, install it with `bun add -g github:Tricked-dev/tasks`, or run it once with `bunx github:Tricked-dev/tasks <command>`.
+1. This plugin puts `tasks` on PATH and updates it together with these skills. It needs `bun`. Outside Claude Code it can be installed with `bun add -g github:Tricked-dev/tasks`.
 2. Check the login with `tasks whoami`. Exit code 2 means not signed in.
 3. To sign in, run `tasks login --no-open` in the background. It prints a link and a code, then waits up to 10 minutes. Give the user the link and the code, ask them to open it and approve, and wait for the command to print `Signed in`. Never approve it yourself.
 4. On machines without a saved login, `TASKS_TOKEN` (and optionally `TASKS_URL`) can be set instead. `tasks token` prints the saved token so the user can put it in a secret. Never print the token in chat or write it to a file in the project.
