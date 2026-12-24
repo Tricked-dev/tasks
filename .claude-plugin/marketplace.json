@@ -1,0 +1,14 @@
+{
+  "name": "tricked-tasks",
+  "description": "The tasks CLI for tasks.tricked.dev, with skills to track work from Claude Code",
+  "owner": {
+    "name": "Tricked"
+  },
+  "plugins": [
+    {
+      "name": "tasks",
+      "source": "./plugins/tasks",
+      "description": "Track work in tasks.tricked.dev from Claude Code with the tasks CLI"
+    }
+  ]
+}
