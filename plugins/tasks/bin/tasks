@@ -414,6 +414,7 @@ Usage: tasks <command> [options]
   attach <n> <file...>                                Upload attachments
   rm <n> [--yes]                                      Delete a task
   open <n>                                            Open the task in the browser
+  watch [query] [-f field...] [--json]                Stream changes as they happen, optionally only some fields
 
 Task options:
   -t, --title T  -d, --description TEXT|-|@file  -s, --status todo|doing|done|cancelled
@@ -423,6 +424,140 @@ Task options:
 Environment: TASKS_TOKEN and TASKS_URL override the saved login; TASKS_CREDENTIALS moves the file
 (default ${"$"}XDG_CONFIG_HOME/tasks/credentials.json).
 `;
+async function* events(url, token, signal) {
+  const r = await fetch(`${url}/api/v1/events`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream", "X-Tasks-Client": "cli" },
+    signal
+  });
+  if (r.status === 401)
+    throw new ApiError(401, "Unauthorized");
+  if (!r.ok || !r.body)
+    throw new Error(`Event stream failed with ${r.status}`);
+  const decoder = new TextDecoder;
+  let buf = "";
+  let event = "message";
+  let data = "";
+  for await (const chunk of r.body) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl = buf.indexOf(`
+`);
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).replace(/\r$/, "");
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf(`
+`);
+      if (line === "") {
+        if (data)
+          yield { event, data };
+        event = "message";
+        data = "";
+      } else if (line.startsWith("event:"))
+        event = line.slice(6).trim();
+      else if (line.startsWith("data:"))
+        data += line.slice(5).trim();
+    }
+  }
+}
+async function watch(args) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { field: { type: "string", short: "f", multiple: true }, json: { type: "boolean" } }
+  });
+  const c = await loadCredentials();
+  if (!c)
+    throw new Fail("Not signed in. Run: tasks login", 2);
+  const api = await client();
+  const q = positionals.join(" ") || undefined;
+  const fields = new Set((values.field ?? []).flatMap((f) => f.split(",")).map((f) => f.trim()).filter(Boolean));
+  const keep = (field) => !fields.size || field !== undefined && fields.has(field);
+  const snapshot = async () => new Map((await api.tasks(q)).map((t) => [t.uid, t]));
+  let known = await snapshot();
+  const emit = (l) => {
+    if (values.json)
+      return console.log(JSON.stringify(l));
+    const v = (x) => x === null || x === undefined || x === "" ? "\u2014" : typeof x === "string" ? x : JSON.stringify(x);
+    const head = `${dim(new Date(l.at).toLocaleTimeString())} ${bold(`#${l.number ?? "?"}`)} ${l.title}`;
+    const tail = `${l.by ? dim(` by ${l.by}`) : ""}${l.source ? dim(` via ${l.source}`) : ""}`;
+    if (l.field)
+      console.log(`${head}  ${l.field}: ${v(l.from)} \u2192 ${v(l.to)}${tail}`);
+    else
+      console.log(`${head}  ${l.kind}${tail}`);
+  };
+  let running = Promise.resolve();
+  let again = false;
+  const refresh = () => {
+    if (again)
+      return running;
+    again = true;
+    running = running.then(async () => {
+      again = false;
+      await diff();
+    });
+    return running;
+  };
+  const diff = async () => {
+    const next = await snapshot();
+    for (const [uid, t] of next) {
+      const old = known.get(uid);
+      if (!old) {
+        if (keep())
+          emit({ at: t.updatedAt ?? new Date().toISOString(), number: t.number, title: t.title, kind: "created" });
+        continue;
+      }
+      if (old.rev === t.rev && old.etag === t.etag)
+        continue;
+      const h = await api.history(uid).catch(() => null);
+      const entries = (h?.items ?? []).filter((e) => e.rev > old.rev && !e.kind.startsWith("comment"));
+      if (!entries.length) {
+        if (keep())
+          emit({ at: t.updatedAt ?? new Date().toISOString(), number: t.number, title: t.title, kind: "changed" });
+        continue;
+      }
+      for (const e of entries) {
+        const base = { at: e.at, number: t.number, title: t.title, kind: e.kind, by: e.by?.name, source: e.source };
+        if (!e.changes.length) {
+          if (keep())
+            emit(base);
+          continue;
+        }
+        for (const ch of e.changes)
+          if (keep(ch.field))
+            emit({ ...base, field: ch.field, from: ch.from, to: ch.to });
+      }
+    }
+    for (const [uid, t] of known)
+      if (!next.has(uid) && keep())
+        emit({ at: new Date().toISOString(), number: t.number, title: t.title, kind: "deleted" });
+    known = next;
+  };
+  if (!values.json)
+    console.error(dim(`Watching${q ? ` "${q}"` : ""}${fields.size ? ` for ${[...fields].join(", ")}` : ""}. Ctrl+C to stop.`));
+  const stop = new AbortController;
+  process.once("SIGINT", () => {
+    stop.abort();
+    process.exit(0);
+  });
+  let delay = 1000;
+  while (!stop.signal.aborted) {
+    try {
+      for await (const ev of events(c.url, c.token, stop.signal)) {
+        if (ev.event === "ready") {
+          delay = 1000;
+          await refresh();
+        } else if (ev.event === "change" && JSON.parse(ev.data).kinds.includes("tasks"))
+          await refresh();
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401)
+        throw e;
+      if (!values.json)
+        console.error(dim(`Connection lost (${e.message}); reconnecting in ${delay / 1000}s`));
+    }
+    await Bun.sleep(delay);
+    delay = Math.min(delay * 2, 60000);
+  }
+}
 function openUrl(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
   try {
@@ -669,6 +804,8 @@ ${bold("Time in status")}`);
       console.error(`${green("Deleted")} #${t.number}. History is kept.`);
       return;
     }
+    case "watch":
+      return watch(rest);
     case "open": {
       const c = await loadCredentials();
       const link = `${c?.url ?? DEFAULT_URL}/?task=${ref(rest[0])}`;

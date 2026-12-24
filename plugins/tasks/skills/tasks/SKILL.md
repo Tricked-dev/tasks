@@ -28,6 +28,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 | History | `tasks history 42` |
 | Attach files | `tasks attach 42 screenshot.png log.txt` |
 | Delete | `tasks rm 42 --yes` |
+| Follow changes live | `tasks watch` (a query limits tasks, `-f status` limits fields, `--json` gives one line per change) |
 
 - Task numbers can be written as `42` or `#42`.
 - Descriptions and comments are Markdown. In text, `#42` links to another task.
