@@ -26,6 +26,7 @@ description: Read, create and update tasks, epics, comments and history in tasks
 | Comment | `tasks comment 42 "text"`, or pipe Markdown with `tasks comment 42 -` |
 | Comments | `tasks comments 42`, then `tasks comment 42 --edit ID "text"`, `--delete ID` or `--reply ID "text"` |
 | Customer | `tasks edit 42 --customer Acme`; `tasks customers` lists them |
+| People | `tasks edit 42 --assignee Ann`; `tasks people`, `tasks people add Ann`, `tasks people rename Ann Anna` |
 | Fields | `tasks edit 42 -F name=value`; `tasks tags` lists tags |
 | Long description | `tasks edit 42 -d @notes.md` or `-d -` from stdin |
 | History | `tasks history 42` |

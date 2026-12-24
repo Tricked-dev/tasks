@@ -114,6 +114,12 @@ class TasksClient {
       headers: { "Idempotency-Key": idempotencyKey }
     });
   }
+  addPerson(name) {
+    return this.req("POST", "/config/people", { body: { name } });
+  }
+  changePerson(id, change) {
+    return this.req("PATCH", `/config/people/${encodeURIComponent(id)}`, { body: change });
+  }
   addFieldOption(field, name, fieldName) {
     return this.req("POST", `/config/fields/${encodeURIComponent(field)}/options`, { body: { name, fieldName } });
   }
@@ -256,7 +262,7 @@ function line(t) {
     parts.push(dim(` due ${t.due}`));
   return parts.join(" ");
 }
-function show(t, all) {
+function show(t, all, people = []) {
   const byUid = new Map(all.map((x) => [x.uid, x]));
   console.log(`${bold(`#${t.number} ${t.title}`)}`);
   const meta = [
@@ -267,7 +273,10 @@ function show(t, all) {
     ["due", t.due ?? undefined],
     ["start", t.start ?? undefined],
     ["tags", t.tags.length ? t.tags.join(", ") : undefined],
-    ["assignees", t.assignees.length ? t.assignees.join(", ") : undefined],
+    [
+      "assignees",
+      t.assignees.length ? t.assignees.map((id) => people.find((p) => p.id === id)?.name ?? id).join(", ") : undefined
+    ],
     [
       "parent",
       t.parent ? `#${byUid.get(t.parent)?.number ?? t.parent} ${byUid.get(t.parent)?.title ?? ""}` : undefined
@@ -326,6 +335,15 @@ async function resolveColumn(api, name, board) {
   const names = [...new Set(scope.flatMap((b) => b.columns.map((c) => c.name)))].join(", ");
   throw new Fail(`No column ${name}. Columns: ${names}`);
 }
+async function personId(api, name) {
+  const { people } = await api.config();
+  const want = name.toLowerCase();
+  const hit = people.people.find((p) => p.id === name || p.name.toLowerCase() === want) ?? people.people.filter((p) => !p.archived && p.name.toLowerCase().startsWith(want)).at(0);
+  if (hit)
+    return hit.id;
+  const names = people.people.filter((p) => !p.archived).map((p) => p.name);
+  throw new Fail(`No person ${name}.${names.length ? ` People: ${names.join(", ")}.` : ""} Add one: tasks people add ${name}`);
+}
 async function resolveParent(api, v) {
   if (v === undefined)
     return;
@@ -371,8 +389,10 @@ async function patchFrom(api, f, current) {
       tags.delete(t.replace(/^#/, ""));
     p.tags = [...tags];
   }
-  if (f.assignee?.length)
-    p.assignees = f.assignee.flatMap((a) => a.split(",")).filter(Boolean);
+  if (f.assignee?.length) {
+    const names = f.assignee.flatMap((a) => a.split(",")).map((a) => a.trim()).filter(Boolean);
+    p.assignees = names[0] === "none" ? [] : await Promise.all(names.map((n) => personId(api, n)));
+  }
   if (f.progress !== undefined)
     p.progress = f.progress === "none" ? null : Number(f.progress);
   if (f.estimate !== undefined)
@@ -465,13 +485,14 @@ Usage: tasks <command> [options]
   rm <n> [--yes]                                      Delete a task
   open <n>                                            Open the task in the browser
   watch [query] [-f field...] [--json]                Stream changes as they happen, optionally only some fields
+  people [--json] | people add <name...> | people rename <name> <new name>
   customers [--json] | customers add <name>           List or add customers (new names are also added by --customer)
   tags [--json]                                       Tags in use, with how many open tasks carry each
 
 Task options:
   -t, --title T  -d, --description TEXT|-|@file  -s, --status todo|doing|done|cancelled
   -p, --priority none|low|medium|high  -c, --column C  --type T  --parent N|none
-  --due DATE|none  --start DATE|none  --tag T  --untag T  --assignee A  --progress 0-100  --estimate H
+  --due DATE|none  --start DATE|none  --tag T  --untag T  --assignee NAME|none  --progress 0-100  --estimate H
   --customer NAME|none  -F, --field NAME=VALUE|none
 
 Queries: customer = Acme, tag = backup, customer in (Acme, Globex) and status = todo
@@ -746,7 +767,8 @@ async function main(argv) {
       const t = await api.task(ref(positionals[0]));
       if (values.json)
         return out(true, t, () => {});
-      show(t, await api.tasks());
+      const [all, cfg] = await Promise.all([api.tasks(), api.config()]);
+      show(t, all, cfg.people.people);
       return;
     }
     case "new":
@@ -823,6 +845,46 @@ async function main(argv) {
       const c = await api.comment(ref(id), body, values.reply ? await full(values.reply) : undefined);
       console.error(`${green("Commented")} ${dim(c.id.slice(0, 8))}`);
       return;
+    }
+    case "people": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } }
+      });
+      const [sub, ...more] = positionals;
+      if (sub === "add") {
+        if (!more.length)
+          throw new Fail("Give names: tasks people add Ann Bob");
+        const api = await client("write");
+        for (const name of more) {
+          const r = await api.addPerson(name);
+          console.error(r.created ? green(`Added ${r.person.name}`) : dim(`${r.person.name} is already there`));
+        }
+        return;
+      }
+      if (sub === "rename") {
+        const [who, ...to] = more;
+        if (!who || !to.length)
+          throw new Fail("tasks people rename <name> <new name>");
+        const api = await client("write");
+        const r = await api.changePerson(await personId(api, who), { name: to.join(" ") });
+        console.error(green(`Renamed to ${r.person.name}`));
+        return;
+      }
+      const api = await client();
+      const [{ people }, tasks] = await Promise.all([api.config(), api.tasks()]);
+      const rows = people.people.filter((p) => !p.archived).map((p) => ({
+        id: p.id,
+        name: p.name,
+        open: tasks.filter((t) => t.assignees.includes(p.id) && t.status !== "completed" && t.status !== "cancelled").length
+      }));
+      return out(!!values.json, rows, () => {
+        if (!rows.length)
+          console.log(dim("No people yet. Add them: tasks people add Ann Bob"));
+        for (const r of rows)
+          console.log(`${r.name} ${dim(`${r.open} open`)}`);
+      });
     }
     case "customers": {
       const { values, positionals } = parseArgs({
